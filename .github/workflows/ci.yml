@@ -1,0 +1,43 @@
+name: Go CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify modules
+        run: go mod verify
+      - name: Vet
+        run: go vet -mod=readonly ./...
+      - name: Test with race detector
+        run: go test -mod=readonly -race ./...
+      - name: Build Linux x86-64 executable
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o bin/aliasforge-linux-amd64 .
+      - name: Install smoke test dependency
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install pexpect==4.9.0
+      - name: Smoke test terminal UI and Bash integration
+        run: .venv/bin/python scripts/smoke_test.py
+      - name: Upload Linux executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: aliasforge-linux-amd64
+          path: bin/aliasforge-linux-amd64
