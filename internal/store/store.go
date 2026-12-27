@@ -3,6 +3,7 @@ package store
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -196,6 +197,22 @@ func (s Store) List() ([]Alias, error) {
 	return sorted(m), nil
 }
 
+// writeManaged verifies the bytes on disk before reporting a successful save.
+func (s Store) writeManaged(m map[string]string) error {
+	expected := encode(m)
+	if err := atomicWrite(s.Path(), expected, 0600); err != nil {
+		return err
+	}
+	actual, _, err := readRegular(s.Path())
+	if err != nil {
+		return fmt.Errorf("alias file written but could not verify it: %w", err)
+	}
+	if !bytes.Equal(expected, actual) {
+		return errors.New("alias file changed before verification; check aliasforge list")
+	}
+	return nil
+}
+
 func (s Store) change(fn func(map[string]string) error) error {
 	return s.withLock(func() error {
 		m, err := s.load()
@@ -205,7 +222,7 @@ func (s Store) change(fn func(map[string]string) error) error {
 		if err = fn(m); err != nil {
 			return err
 		}
-		return atomicWrite(s.Path(), encode(m), 0600)
+		return s.writeManaged(m)
 	})
 }
 
@@ -283,6 +300,95 @@ func (s Store) Backup() (path string, err error) {
 	return
 }
 
+// BackupInfo describes one valid AliasForge alias snapshot, not a .bashrc backup.
+type BackupInfo struct {
+	Path     string
+	Modified time.Time
+	Count    int
+}
+
+func (s Store) BackupDir() string { return filepath.Join(s.Dir(), "backups") }
+
+// Backups lists valid alias snapshots newest first. Unreadable or invalid
+// snapshots are counted separately so the UI can warn without restoring them.
+func (s Store) Backups() (items []BackupInfo, skipped int, err error) {
+	entries, err := os.ReadDir(s.BackupDir())
+	if os.IsNotExist(err) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".bak") || (!strings.HasPrefix(name, "aliases-") && !strings.HasPrefix(name, "before-restore-")) {
+			continue
+		}
+		path := filepath.Join(s.BackupDir(), name)
+		data, _, e := readRegular(path)
+		if e != nil {
+			skipped++
+			continue
+		}
+		m, e := decode(data)
+		if e != nil {
+			skipped++
+			continue
+		}
+		info, e := entry.Info()
+		if e != nil {
+			skipped++
+			continue
+		}
+		items = append(items, BackupInfo{Path: path, Modified: info.ModTime(), Count: len(m)})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Modified.Equal(items[j].Modified) {
+			return items[i].Path > items[j].Path
+		}
+		return items[i].Modified.After(items[j].Modified)
+	})
+	return items, skipped, nil
+}
+
+// ResolveBackup accepts an explicit path, a backup basename, or "latest".
+func (s Store) ResolveBackup(input string) (string, error) {
+	if input == "" {
+		return "", errors.New("choose a backup file")
+	}
+	if input == "latest" {
+		items, _, err := s.Backups()
+		if err != nil {
+			return "", err
+		}
+		if len(items) == 0 {
+			return "", errors.New("no valid alias backups found; use aliasforge backup first")
+		}
+		return items[0].Path, nil
+	}
+	if strings.HasPrefix(input, "~/") {
+		input = s.Home + input[1:]
+	}
+	if filepath.Base(input) == input {
+		if _, err := os.Lstat(input); os.IsNotExist(err) {
+			input = filepath.Join(s.BackupDir(), input)
+		}
+	}
+	return input, nil
+}
+
+func (s Store) ReadBackup(path string) ([]Alias, error) {
+	data, _, err := readRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	m, err := decode(data)
+	if err != nil {
+		return nil, err
+	}
+	return sorted(m), nil
+}
+
 func (s Store) Restore(path string) (previous string, err error) {
 	data, _, err := readRegular(path)
 	if err != nil {
@@ -293,12 +399,19 @@ func (s Store) Restore(path string) (previous string, err error) {
 		return "", err
 	}
 	err = s.withLock(func() error {
-		if current, err := s.load(); err != nil {
-			return err
-		} else if previous, err = s.snapshot("before-restore", encode(current)); err != nil {
+		current, _, err := readRegular(s.Path())
+		if os.IsNotExist(err) {
+			current = encode(map[string]string{})
+		} else if err != nil {
 			return err
 		}
-		return atomicWrite(s.Path(), encode(m), 0600)
+		// Preserve the exact current bytes, even if the current file is corrupt.
+		// A valid backup can then recover it without destroying evidence.
+		previous, err = s.snapshot("before-restore", current)
+		if err != nil {
+			return err
+		}
+		return s.writeManaged(m)
 	})
 	return
 }
@@ -321,19 +434,27 @@ func hookBlock(rc []byte) (string, error) {
 	return "", errors.New("existing AliasForge startup marker is incomplete or modified; inspect ~/.bashrc manually")
 }
 
-func (s Store) ensureIntegration() error {
+const previousIntegrationHash = "8c2a4890c3c3f4f423a2ee7b323e5f206384e7a271555a1547b481bf8a9b785b"
+
+func (s Store) ensureIntegration() (bool, error) {
 	path := s.Integration()
 	data, _, err := readRegular(path)
 	if os.IsNotExist(err) {
-		return atomicWrite(path, integrationScript, 0600)
+		return true, atomicWrite(path, integrationScript, 0600)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !bytes.Equal(data, integrationScript) {
-		return errors.New("existing integration.bash was modified; refusing to overwrite it")
+	if bytes.Equal(data, integrationScript) {
+		return false, nil
 	}
-	return nil
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != previousIntegrationHash {
+		return false, errors.New("existing integration.bash was modified; refusing to overwrite it")
+	}
+	if _, err := s.snapshot("integration", data); err != nil {
+		return false, err
+	}
+	return true, atomicWrite(path, integrationScript, 0600)
 }
 
 func (s Store) Enabled() (bool, error) {
@@ -372,10 +493,12 @@ func (s Store) Init() (changed bool, backup string, err error) {
 		} else if _, err := s.load(); err != nil {
 			return err
 		}
-		if err := s.ensureIntegration(); err != nil {
+		integrationChanged, err := s.ensureIntegration()
+		if err != nil {
 			return err
 		}
 		if hook == Hook {
+			changed = integrationChanged
 			return nil
 		}
 		if !missing {

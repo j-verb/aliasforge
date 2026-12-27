@@ -1,4 +1,4 @@
-# AliasForge v0.1.2
+# AliasForge v0.1.3
 
 A Linux terminal utility for creating and managing Bash aliases. No need to
 manually edit `~/.bashrc` every time you want a shortcut.
@@ -38,15 +38,15 @@ logging out and back in, depending on your distribution's PATH configuration.
 ## Interactive builder
 
 Run `aliasforge` and select a numbered action. The dashboard shows your
-managed alias count and Bash startup integration status. A wide terminal
+managed alias count and live Bash activation status. A wide terminal
 groups the actions into two columns; narrower terminals display one column.
 
 ```text
 ╭──────────────────────────────────────────────────────────────────────────╮
-│ AliasForge                                                        v0.1.2 │
+│ AliasForge                                                        v0.1.3 │
 │ Bash alias manager                                                       │
 ├──────────────────────────────────────────────────────────────────────────┤
-│ 3 managed aliases                                     Bash hook: enabled │
+│ 3 managed aliases                                     Live sync: active  │
 ├──────────────────────────────────────────────────────────────────────────┤
 │ MANAGE ALIASES                      TOOLS                                │
 │  1) Create alias                     6) Backup aliases                   │
@@ -62,7 +62,7 @@ Choose:
 ```
 
 The interactive menu uses the terminal's color palette, includes alias previews,
-and shows success/error/cancellation feedback. Set `NO_COLOR=1 aliasforge` to
+and keeps the latest success/error/cancellation feedback visible after the menu redraws. Saves are verified by reading the managed file back. Set `NO_COLOR=1 aliasforge` to
 disable color. CLI subcommands remain plain text for scripts and pipes.
 
 For a directory alias:
@@ -97,6 +97,8 @@ aliasforge search ls
 aliasforge list
 aliasforge delete ll
 aliasforge backup
+aliasforge backups
+aliasforge restore latest
 aliasforge restore /path/to/aliases-YYYYMMDD-HHMMSS-12345.bak
 aliasforge status
 aliasforge complete 'cd ~/Pro'
@@ -107,7 +109,7 @@ Pass the **entire command** as one quoted argument to keep Bash from expanding
 variables or running pipes/commands before AliasForge receives it. For complex
 quoting, use the interactive builder instead.
 
-### Automatic alias activation (v0.1.1)
+### Automatic alias activation
 
 After the one-time `aliasforge init`, **open a new Bash terminal**. From then on,
 run `aliasforge` normally by name. The Bash integration runs the executable and
@@ -116,16 +118,44 @@ CLI command succeeds. Creates, edits, renames, deletes, imports, and restores
 take effect in that terminal without manually sourcing a file. Existing
 unrelated Bash aliases are preserved.
 
-Upgrading from v0.1.0:
+Upgrading from an earlier version, or if live activation is not detected:
 
 ```bash
-git pull
+git pull --ff-only
 ./install.sh --force
 aliasforge init
 ```
 
-Open a new Bash terminal once. The recognized legacy startup hook is replaced
-and backed up; saved aliases are not changed.
+Open a new Bash terminal once. Recognized older startup hooks and integration
+scripts are migrated with backups; saved aliases are not changed.
+
+Check activation by running:
+
+```bash
+aliasforge status
+type -t aliasforge
+```
+
+The status should say `Current shell sync: active` and Bash should report
+`function`. If it reports `file` or live sync is not detected, alias data can
+still be saved successfully but a Go child process cannot update the parent
+shell. Run `aliasforge init` and open a new Bash terminal. A one-time source of
+`~/.config/aliasforge/aliases.bash` also makes definitions available in the
+current terminal, although it does not establish automatic refresh.
+
+### Backup and restore
+
+Choose **6) Backup aliases** to create a snapshot of your managed aliases.
+Then choose **7) Restore backup** to see valid snapshots, newest first, with
+dates and alias counts. Select a number to preview its aliases and explicitly
+confirm replacement. Use **F** to choose a different file if needed.
+Startup and integration backups are not alias snapshots and are excluded.
+The current managed file is backed up before restoration, even if it has
+become corrupted.
+
+Use `aliasforge backups` to list snapshots from the CLI, or
+`aliasforge restore latest` to restore the newest valid snapshot. The restore
+command also accepts a snapshot's filename or full path.
 
 If you directly invoke the binary by path or through `command aliasforge`,
 you bypass the shell integration. In that situation open a new terminal or

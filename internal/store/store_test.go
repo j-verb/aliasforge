@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func must(t *testing.T, err error) {
@@ -244,5 +246,83 @@ func TestIntegrationFileProtection(t *testing.T) {
 	}
 	if string(read(t, s.Integration())) != "# user file" {
 		t.Fatal("user file changed")
+	}
+}
+
+func TestBackupDiscoveryAndRecovery(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	must(t, s.Add(Alias{"forker", "cd ~/Documents"}))
+	first, err := s.Backup()
+	must(t, err)
+	must(t, s.Add(Alias{"ll", "ls -lah"}))
+	second, err := s.Backup()
+	must(t, err)
+	// Make ordering deterministic without relying on FS timestamp resolution.
+	must(t, os.Chtimes(first, time.Unix(100, 0), time.Unix(100, 0)))
+	must(t, os.Chtimes(second, time.Unix(200, 0), time.Unix(200, 0)))
+	must(t, os.WriteFile(filepath.Join(s.BackupDir(), "bashrc-original.bak"), []byte("# Bash startup"), 0600))
+	must(t, os.WriteFile(filepath.Join(s.BackupDir(), "aliases-invalid.bak"), []byte("not a backup"), 0600))
+	items, skipped, err := s.Backups()
+	must(t, err)
+	if len(items) != 2 || skipped != 1 || items[0].Path != second || items[0].Count != 2 {
+		t.Fatalf("unexpected backups: %#v, %d", items, skipped)
+	}
+	path, err := s.ResolveBackup("latest")
+	must(t, err)
+	if path != second {
+		t.Fatalf("resolved %q, want %q", path, second)
+	}
+	path, err = s.ResolveBackup(filepath.Base(first))
+	must(t, err)
+	if path != first {
+		t.Fatalf("resolved %q, want %q", path, first)
+	}
+	// A corrupted managed file is not a blocker to restoring a valid backup.
+	corrupt := []byte("# old file accidentally edited\n")
+	must(t, os.WriteFile(s.Path(), corrupt, 0600))
+	previous, err := s.Restore(first)
+	must(t, err)
+	if !bytes.Equal(read(t, previous), corrupt) {
+		t.Fatal("original corrupt file not preserved")
+	}
+	aliases, err := s.List()
+	must(t, err)
+	if !reflect.DeepEqual(aliases, []Alias{{"forker", "cd ~/Documents"}}) {
+		t.Fatalf("bad restore: %v", aliases)
+	}
+}
+
+func TestPriorIntegrationUpgrade(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	must(t, s.Add(Alias{"forker", "cd ~/Documents"}))
+	old := bytes.Replace(integrationScript, []byte("ALIASFORGE_BASH_WRAPPER=1 "), nil, 1)
+	if fmt.Sprintf("%x", sha256.Sum256(old)) != previousIntegrationHash {
+		t.Fatal("old integration fixture mismatch")
+	}
+	must(t, os.WriteFile(s.Integration(), old, 0600))
+	must(t, os.WriteFile(s.RC(), []byte(Hook), 0600))
+	changed, backup, err := s.Init()
+	must(t, err)
+	if !changed || backup != "" {
+		t.Fatal("integration script not migrated without touching .bashrc")
+	}
+	if !bytes.Equal(read(t, s.Integration()), integrationScript) {
+		t.Fatal("new integration missing")
+	}
+	entries, err := os.ReadDir(s.BackupDir())
+	must(t, err)
+	found := false
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "integration-") && bytes.Equal(read(t, filepath.Join(s.BackupDir(), entry.Name())), old) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("original integration not backed up")
+	}
+	aliases, err := s.List()
+	must(t, err)
+	if len(aliases) != 1 || aliases[0].Name != "forker" {
+		t.Fatal("user aliases modified by update")
 	}
 }

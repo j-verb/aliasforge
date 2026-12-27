@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -15,8 +17,16 @@ import (
 	"github.com/peterh/liner"
 )
 
-const Version = "0.1.2"
-const reload = "Saved changes activate automatically when you return to an integrated Bash shell. If integration is not active, run aliasforge init and open a new Bash terminal."
+const Version = "0.1.3"
+
+func liveSyncActive() bool { return os.Getenv("ALIASFORGE_BASH_WRAPPER") == "1" }
+
+func reload() string {
+	if liveSyncActive() {
+		return "Verified on disk; Bash will refresh automatically when AliasForge returns."
+	}
+	return "Verified on disk, but live Bash activation is not detected. Run aliasforge init and open a new Bash terminal once. To load aliases in this terminal now: source ~/.config/aliasforge/aliases.bash"
+}
 
 const usage = `AliasForge — manage your Bash aliases
 
@@ -32,7 +42,8 @@ Usage:
   aliasforge search TEXT             Find aliases by name or command
   aliasforge import FILE             Import a Bash alias -p export
   aliasforge backup                  Save a snapshot
-  aliasforge restore FILE            Restore a snapshot (backs up current aliases)
+  aliasforge backups                 List available alias snapshots
+  aliasforge restore FILE|latest     Restore a snapshot (backs up current aliases)
   aliasforge status                  Show configuration paths and integration
   aliasforge complete 'PREFIX'       Show interactive command/path suggestions
   aliasforge --help                  Show this help
@@ -120,7 +131,7 @@ func status(s store.Store) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Managed alias file: %s\nBash startup file:  %s\nManaged aliases:    %d\nBash integration:  %s\n", s.Path(), s.RC(), len(aliases), map[bool]string{true: "enabled", false: "not enabled (run aliasforge init)"}[enabled])
+	fmt.Printf("Managed alias file: %s\nBash startup file:  %s\nManaged aliases:    %d\nBash integration:   %s\nCurrent shell sync: %s\n", s.Path(), s.RC(), len(aliases), map[bool]string{true: "startup hook present", false: "not enabled (run aliasforge init)"}[enabled], map[bool]string{true: "active", false: "not detected (run aliasforge init, then open a new Bash terminal)"}[liveSyncActive()])
 	return nil
 }
 func backup(s store.Store) error {
@@ -130,16 +141,39 @@ func backup(s store.Store) error {
 	}
 	return err
 }
+func listBackups(s store.Store) error {
+	items, skipped, err := s.Backups()
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		fmt.Println("No valid alias backups found. Use aliasforge backup to create one.")
+	}
+	for _, b := range items {
+		fmt.Printf("%s  %d aliases  %s\n", b.Modified.Format("2006-01-02 15:04:05"), b.Count, b.Path)
+	}
+	if skipped > 0 {
+		fmt.Printf("Skipped %d invalid or unreadable alias backups.\n", skipped)
+	}
+	return nil
+}
+
 func restore(s store.Store, path string) error {
-	if strings.HasPrefix(path, "~/") {
-		path = s.Home + path[1:]
+	resolved, err := s.ResolveBackup(path)
+	if err != nil {
+		return err
 	}
-	old, err := s.Restore(path)
-	if err == nil {
-		fmt.Println("Restored. Previous aliases backed up to:", old)
-		fmt.Println(reload)
+	old, err := s.Restore(resolved)
+	if err != nil {
+		return err
 	}
-	return err
+	items, err := s.List()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Restored and verified %d aliases. Previous aliases backed up to: %s\n", len(items), old)
+	fmt.Println(reload())
+	return nil
 }
 func importAliases(s store.Store, path string) error {
 	if strings.HasPrefix(path, "~/") {
@@ -148,11 +182,11 @@ func importAliases(s store.Store, path string) error {
 	n, err := s.Import(path)
 	if err == nil {
 		fmt.Printf("Imported %d new aliases. Existing startup definitions are unchanged.\n", n)
-		fmt.Println(reload)
+		fmt.Println(reload())
 	}
 	return err
 }
-func saved(a store.Alias) { fmt.Println("Saved:", store.Definition(a)); fmt.Println(reload) }
+func saved(a store.Alias) { fmt.Println("Saved:", store.Definition(a)); fmt.Println(reload()) }
 func engine(s store.Store) completion.Engine {
 	cwd, _ := os.Getwd()
 	aliases, _ := s.List()
@@ -172,7 +206,7 @@ func Run(s store.Store, args []string) error {
 		fmt.Print(usage)
 	case "version", "--version", "-v":
 		fmt.Println("AliasForge", Version)
-	case "init", "disable", "status", "list", "backup":
+	case "init", "disable", "status", "list", "backup", "backups":
 		if err := require(args, 1, args[0]); err != nil {
 			return err
 		}
@@ -187,6 +221,8 @@ func Run(s store.Store, args []string) error {
 			return show(s, "")
 		case "backup":
 			return backup(s)
+		case "backups":
+			return listBackups(s)
 		}
 	case "add", "edit":
 		if err := require(args, 3, args[0]+" NAME 'COMMAND'"); err != nil {
@@ -224,7 +260,7 @@ func Run(s store.Store, args []string) error {
 			return err
 		}
 		fmt.Println("Deleted:", args[1])
-		fmt.Println(reload)
+		fmt.Println(reload())
 	case "search":
 		if err := require(args, 2, "search TEXT"); err != nil {
 			return err
@@ -255,9 +291,11 @@ func Run(s store.Store, args []string) error {
 }
 
 type ui struct {
-	s     store.Store
-	line  *liner.State
-	theme theme
+	s          store.Store
+	line       *liner.State
+	theme      theme
+	notice     string
+	noticeType string
 }
 
 func (u ui) menu() {
@@ -272,13 +310,29 @@ func (u ui) menu() {
 	enabled, err := u.s.Enabled()
 	hook := "Bash hook: not enabled"
 	if enabled {
-		hook = "Bash hook: enabled"
+		hook = "Live sync: not detected"
+		if liveSyncActive() {
+			hook = "Live sync: active"
+		}
 	}
 	if err != nil {
 		hook = "Bash hook: check status"
 	}
 	fmt.Println()
-	fmt.Print(u.theme.menu(count, hook, enabled))
+	fmt.Print(u.theme.menu(count, hook, enabled && liveSyncActive()))
+	if u.notice != "" {
+		switch u.noticeType {
+		case "ok":
+			fmt.Println(u.theme.success("  " + u.notice))
+		case "error":
+			fmt.Println(u.theme.failure("  " + u.notice))
+		default:
+			fmt.Println(u.theme.warning("  " + u.notice))
+		}
+	}
+	if enabled && !liveSyncActive() {
+		fmt.Println(u.theme.warning("  Live activation not detected. Run aliasforge init, then open a new Bash terminal."))
+	}
 	fmt.Println(u.theme.note("  Ctrl+C cancel  ·  Ctrl+D exit  ·  q quit"))
 }
 
@@ -303,17 +357,24 @@ func (u ui) preview(prefix string, a store.Alias) {
 }
 
 func (u ui) refreshNote() {
-	enabled, err := u.s.Enabled()
-	if err == nil && enabled {
-		fmt.Println(u.theme.note("Changes go live when you exit in an integrated Bash shell."))
+	if liveSyncActive() {
+		fmt.Println(u.theme.note("Verified on disk. Changes go live when you exit."))
 	} else {
-		fmt.Println(u.theme.note("Enable Bash integration (menu 8) to activate aliases in your shell."))
+		fmt.Println(u.theme.warning("Verified on disk; live activation is not detected. Run aliasforge init and open a new Bash terminal once."))
 	}
 }
 
-func (u ui) saved(a store.Alias) {
+func (u *ui) saved(a store.Alias) {
 	fmt.Println(u.theme.success("Saved: " + store.Definition(a)))
+	u.notice = "Saved and verified: " + a.Name
+	u.noticeType = "ok"
 	u.refreshNote()
+}
+
+func (u *ui) cancel() {
+	u.notice = "Cancelled. No changes saved."
+	u.noticeType = "warn"
+	fmt.Println(u.theme.note(u.notice))
 }
 
 func (u ui) plain(label string) (string, error) {
@@ -346,7 +407,7 @@ func (u ui) confirm(label string) (bool, error) {
 	v, err := u.plain(label + " [y/N] ")
 	return strings.EqualFold(strings.TrimSpace(v), "y") || strings.EqualFold(strings.TrimSpace(v), "yes"), err
 }
-func (u ui) create() error {
+func (u *ui) create() error {
 	u.section("Create alias")
 	name, err := u.name("Alias name: ", false)
 	if err != nil {
@@ -366,7 +427,7 @@ func (u ui) create() error {
 		return err
 	}
 	if !yes {
-		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		u.cancel()
 		return nil
 	}
 	if err := u.s.Add(a); err != nil {
@@ -375,7 +436,7 @@ func (u ui) create() error {
 	u.saved(a)
 	return nil
 }
-func (u ui) edit() error {
+func (u *ui) edit() error {
 	u.section("Edit / rename alias")
 	if err := u.show(""); err != nil {
 		return err
@@ -407,7 +468,7 @@ func (u ui) edit() error {
 		return err
 	}
 	if !yes {
-		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		u.cancel()
 		return nil
 	}
 	if err := u.s.Edit(old, a); err != nil {
@@ -416,7 +477,7 @@ func (u ui) edit() error {
 	u.saved(a)
 	return nil
 }
-func (u ui) remove() error {
+func (u *ui) remove() error {
 	u.section("Delete alias")
 	if err := u.show(""); err != nil {
 		return err
@@ -435,33 +496,109 @@ func (u ui) remove() error {
 		return err
 	}
 	if !yes {
-		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		u.cancel()
 		return nil
 	}
 	if err := u.s.Delete(name); err != nil {
 		return err
 	}
 	fmt.Println(u.theme.success("Deleted: " + name))
+	u.notice = "Deleted and verified: " + name
+	u.noticeType = "ok"
 	u.refreshNote()
 	return nil
 }
-func (u ui) restore() error {
-	u.section("Restore backup")
-	fmt.Println(u.theme.note("  Backups are in " + u.s.Dir() + "/backups"))
-	u.line.SetCompleter(engine(u.s).CompletePath)
-	path, err := u.line.Prompt("Backup file (Tab completes): ")
+func (u *ui) backup() error {
+	u.section("Backup aliases")
+	path, err := u.s.Backup()
 	if err != nil {
 		return err
 	}
-	yes, err := u.confirm("Replace managed aliases with this backup?")
+	fmt.Println(u.theme.success("Backup saved: " + path))
+	u.notice = "Backup saved. Choose 7 to find and restore it."
+	u.noticeType = "ok"
+	return nil
+}
+
+func (u *ui) restore() error {
+	u.section("Restore backup")
+	items, skipped, err := u.s.Backups()
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		fmt.Println(u.theme.warning("No valid alias backups found. Use menu 6 to create a backup."))
+	}
+	if skipped > 0 {
+		fmt.Printf("  Skipped %d invalid or unreadable alias backups.\n", skipped)
+	}
+	for i, b := range items {
+		fmt.Printf("  %s  %s · %d aliases\n", u.theme.accent(fmt.Sprintf("%2d)", i+1)), b.Modified.Format("2006-01-02 15:04:05"), b.Count)
+		fmt.Println(u.theme.note("      " + filepath.Base(b.Path)))
+	}
+	fmt.Println("  0) Cancel   F) Choose another file")
+	var path string
+	for {
+		choice, err := u.plain("Backup number: ")
+		if err != nil {
+			return err
+		}
+		choice = strings.TrimSpace(choice)
+		switch strings.ToLower(choice) {
+		case "0", "q", "":
+			u.cancel()
+			return nil
+		case "f":
+			u.line.SetCompleter(engine(u.s).CompletePath)
+			path, err = u.line.Prompt("Backup file (Tab completes): ")
+			if err != nil {
+				return err
+			}
+		default:
+			n, e := strconv.Atoi(choice)
+			if e != nil || n < 1 || n > len(items) {
+				fmt.Println(u.theme.warning("Choose a listed backup number, F, or 0."))
+				continue
+			}
+			path = items[n-1].Path
+		}
+		break
+	}
+	path, err = u.s.ResolveBackup(path)
+	if err != nil {
+		return err
+	}
+	preview, err := u.s.ReadBackup(path)
+	if err != nil {
+		return err
+	}
+	fmt.Println(u.theme.heading("Selected: " + filepath.Base(path)))
+	fmt.Print(u.theme.aliases(preview, ""))
+	if len(preview) == 0 {
+		fmt.Println(u.theme.warning("This backup is empty; restoring it removes all managed aliases."))
+	}
+	yes, err := u.confirm("Replace current aliases with this backup?")
 	if err != nil {
 		return err
 	}
 	if !yes {
-		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		u.cancel()
 		return nil
 	}
-	return restore(u.s, path)
+	old, err := u.s.Restore(path)
+	if err != nil {
+		return err
+	}
+	current, err := u.s.List()
+	if err != nil {
+		return err
+	}
+	u.notice = fmt.Sprintf("Restored and verified %d aliases.", len(current))
+	u.noticeType = "ok"
+	fmt.Println(u.theme.success(u.notice))
+	fmt.Println("Previous alias file backed up to:", old)
+	u.refreshNote()
+	return nil
 }
 func interactive(s store.Store) error {
 	if !liner.TerminalSupported() {
@@ -482,6 +619,8 @@ func interactive(s store.Store) error {
 		if err != nil {
 			return err
 		}
+		u.notice = ""
+		u.noticeType = ""
 		switch strings.TrimSpace(choice) {
 		case "0", "q", "quit", "exit":
 			return nil
@@ -502,8 +641,7 @@ func interactive(s store.Store) error {
 				err = u.show(filter)
 			}
 		case "6":
-			u.section("Backup aliases")
-			err = backup(s)
+			err = u.backup()
 		case "7":
 			err = u.restore()
 		case "8":
@@ -536,11 +674,13 @@ func interactive(s store.Store) error {
 			return nil
 		}
 		if errors.Is(err, liner.ErrPromptAborted) {
-			fmt.Println(u.theme.note("Cancelled. No pending change saved."))
+			u.cancel()
 			continue
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, u.theme.failure("Error: "+err.Error()))
+			u.notice = "Error: " + err.Error()
+			u.noticeType = "error"
+			fmt.Fprintln(os.Stderr, u.theme.failure(u.notice))
 		}
 	}
 }

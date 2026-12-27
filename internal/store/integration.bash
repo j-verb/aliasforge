@@ -82,7 +82,7 @@ function __aliasforge_refresh() {
 if ! \builtin declare -F aliasforge >/dev/null; then
     function aliasforge() {
         \builtin local status=0
-        \builtin command aliasforge "$@" || status=$?
+        ALIASFORGE_BASH_WRAPPER=1 \builtin command aliasforge "$@" || status=$?
         if [[ $status == 0 ]]; then
             case ${1-} in
                 disable)
