@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Optional pseudo-terminal end-to-end test (requires Python and pexpect)."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -149,4 +150,33 @@ with tempfile.TemporaryDirectory(prefix="aliasforge-smoke-") as tmp:
     assert "afexec" in run("list")
     run("disable")
     assert "existing" in rc.read_text() and "# >>> AliasForge >>>" not in rc.read_text()
-    print("PASS: Tab completion, live automatic alias activation, editing, renaming, deletion, startup integration, backup and restore.")
+    # Test both responsive layouts and the NO_COLOR accessibility preference
+    # against the actual interactive program, not just the rendering helper.
+    color_env = dict(env)
+    color_env.pop("NO_COLOR", None)
+    for width, colors in [(100, True), (52, True), (80, False)]:
+        view_env = dict(color_env)
+        if not colors:
+            view_env["NO_COLOR"] = "1"
+        view = pexpect.spawn(binary, env=view_env, encoding="utf-8", timeout=8,
+                             dimensions=(40, width))
+        try:
+            view.expect_exact("Choose: ")
+            shown = view.before
+            has_style = bool(re.search(r"\x1b\[[0-9;]*m", shown))
+            assert has_style == colors, (width, colors, shown)
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", shown)
+            assert "managed aliases" in plain and "Bash hook: not enabled" in plain
+            headings = [line for line in plain.splitlines() if "MANAGE ALIASES" in line]
+            assert headings and ("TOOLS" in headings[0]) == (width >= 66)
+            view.sendline("2")
+            view.expect_exact("Choose: ")
+            assert "NAME" in view.before and "COMMAND" in view.before and "afproject" in view.before
+            view.sendline("q")
+            view.expect(pexpect.EOF)
+            view.close()
+            assert view.exitstatus == 0, view.exitstatus
+        finally:
+            if view.isalive():
+                view.close(force=True)
+    print("PASS: Tab completion, live alias activation, editing, renaming, deletion, startup integration, backup/restore, responsive UI and NO_COLOR.")

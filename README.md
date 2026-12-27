@@ -1,4 +1,4 @@
-# AliasForge v0.1.1
+# AliasForge v0.1.2
 
 A Linux terminal utility for creating and managing Bash aliases. No need to
 manually edit `~/.bashrc` every time you want a shortcut.
@@ -37,19 +37,33 @@ logging out and back in, depending on your distribution's PATH configuration.
 
 ## Interactive builder
 
-Run `aliasforge` and select a numbered action:
+Run `aliasforge` and select a numbered action. The dashboard shows your
+managed alias count and Bash startup integration status. A wide terminal
+groups the actions into two columns; narrower terminals display one column.
 
 ```text
-=== AliasForge 0.1.1 ===
-Bash alias manager | Ctrl+C cancels a prompt; Ctrl+D exits.
-
-  1) Create alias       5) Search aliases
-  2) List aliases       6) Backup aliases
-  3) Edit / rename      7) Restore backup
-  4) Delete alias       8) Enable Bash integration
-  9) Status            10) Import alias export
-  0) Exit
+╭──────────────────────────────────────────────────────────────────────────╮
+│ AliasForge                                                        v0.1.2 │
+│ Bash alias manager                                                       │
+├──────────────────────────────────────────────────────────────────────────┤
+│ 3 managed aliases                                     Bash hook: enabled │
+├──────────────────────────────────────────────────────────────────────────┤
+│ MANAGE ALIASES                      TOOLS                                │
+│  1) Create alias                     6) Backup aliases                   │
+│  2) List aliases                     7) Restore backup                   │
+│  3) Edit / rename                    8) Enable Bash integration          │
+│  4) Delete alias                     9) Status                           │
+│  5) Search aliases                  10) Import alias export              │
+├──────────────────────────────────────────────────────────────────────────┤
+│  0) Exit                                                                 │
+╰──────────────────────────────────────────────────────────────────────────╯
+  Ctrl+C cancel  ·  Ctrl+D exit  ·  q quit
+Choose:
 ```
+
+The interactive menu uses the terminal's color palette, includes alias previews,
+and shows success/error/cancellation feedback. Set `NO_COLOR=1 aliasforge` to
+disable color. CLI subcommands remain plain text for scripts and pipes.
 
 For a directory alias:
 
@@ -205,7 +219,7 @@ and disables integration. It uses a temporary home directory, not your home.
 
 ### Version 0.1 scope
 
-Bash 4.2+ on Linux only. The interactive interface uses an editable numbered menu,
+Bash 4.2+ on Linux only. The interactive interface uses a responsive, color-styled numbered menu,
 rather than a full-screen GUI. Completion is basic and does not execute a
 shell parser: complex expansions, command-specific flags, shell functions,
 and arbitrary shell grammar are not supported by the completion engine.

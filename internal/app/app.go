@@ -15,7 +15,7 @@ import (
 	"github.com/peterh/liner"
 )
 
-const Version = "0.1.1"
+const Version = "0.1.2"
 const reload = "Saved changes activate automatically when you return to an integrated Bash shell. If integration is not active, run aliasforge init and open a new Bash terminal."
 
 const usage = `AliasForge — manage your Bash aliases
@@ -255,8 +255,65 @@ func Run(s store.Store, args []string) error {
 }
 
 type ui struct {
-	s    store.Store
-	line *liner.State
+	s     store.Store
+	line  *liner.State
+	theme theme
+}
+
+func (u ui) menu() {
+	aliases, err := u.s.List()
+	count := "Aliases unavailable"
+	if err == nil {
+		count = fmt.Sprintf("%d managed aliases", len(aliases))
+		if len(aliases) == 1 {
+			count = "1 managed alias"
+		}
+	}
+	enabled, err := u.s.Enabled()
+	hook := "Bash hook: not enabled"
+	if enabled {
+		hook = "Bash hook: enabled"
+	}
+	if err != nil {
+		hook = "Bash hook: check status"
+	}
+	fmt.Println()
+	fmt.Print(u.theme.menu(count, hook, enabled))
+	fmt.Println(u.theme.note("  Ctrl+C cancel  ·  Ctrl+D exit  ·  q quit"))
+}
+
+func (u ui) section(title string) {
+	fmt.Println()
+	fmt.Println(u.theme.accent(title))
+	fmt.Println(u.theme.note(strings.Repeat("─", max(4, min(u.theme.width-2, 48)))))
+}
+
+func (u ui) show(filter string) error {
+	items, err := u.s.List()
+	if err != nil {
+		return err
+	}
+	fmt.Print(u.theme.aliases(items, filter))
+	return nil
+}
+
+func (u ui) preview(prefix string, a store.Alias) {
+	fmt.Println()
+	fmt.Println(u.theme.heading(prefix + ": " + store.Definition(a)))
+}
+
+func (u ui) refreshNote() {
+	enabled, err := u.s.Enabled()
+	if err == nil && enabled {
+		fmt.Println(u.theme.note("Changes go live when you exit in an integrated Bash shell."))
+	} else {
+		fmt.Println(u.theme.note("Enable Bash integration (menu 8) to activate aliases in your shell."))
+	}
+}
+
+func (u ui) saved(a store.Alias) {
+	fmt.Println(u.theme.success("Saved: " + store.Definition(a)))
+	u.refreshNote()
 }
 
 func (u ui) plain(label string) (string, error) {
@@ -281,7 +338,7 @@ func (u ui) name(label string, existing bool) (string, error) {
 	return strings.TrimSpace(v), err
 }
 func (u ui) command(initial string) (string, error) {
-	fmt.Println("  Tab completes executables and paths; press Tab twice to list matches.")
+	fmt.Println(u.theme.note("  Tab completes commands and paths · Tab twice lists matches."))
 	u.line.SetWordCompleter(engine(u.s).Complete)
 	return u.line.PromptWithSuggestion("Command: ", initial, utf8.RuneCountInString(initial))
 }
@@ -290,6 +347,7 @@ func (u ui) confirm(label string) (bool, error) {
 	return strings.EqualFold(strings.TrimSpace(v), "y") || strings.EqualFold(strings.TrimSpace(v), "yes"), err
 }
 func (u ui) create() error {
+	u.section("Create alias")
 	name, err := u.name("Alias name: ", false)
 	if err != nil {
 		return err
@@ -302,19 +360,24 @@ func (u ui) create() error {
 	if err := store.Validate(a); err != nil {
 		return err
 	}
-	fmt.Println("Preview:", store.Definition(a))
+	u.preview("Preview", a)
 	yes, err := u.confirm("Save alias?")
-	if err != nil || !yes {
+	if err != nil {
 		return err
+	}
+	if !yes {
+		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		return nil
 	}
 	if err := u.s.Add(a); err != nil {
 		return err
 	}
-	saved(a)
+	u.saved(a)
 	return nil
 }
 func (u ui) edit() error {
-	if err := show(u.s, ""); err != nil {
+	u.section("Edit / rename alias")
+	if err := u.show(""); err != nil {
 		return err
 	}
 	old, err := u.name("Alias to edit (Tab completes): ", true)
@@ -338,19 +401,24 @@ func (u ui) edit() error {
 	if err := store.Validate(a); err != nil {
 		return err
 	}
-	fmt.Println("Preview:", store.Definition(a))
+	u.preview("Preview", a)
 	yes, err := u.confirm("Save changes?")
-	if err != nil || !yes {
+	if err != nil {
 		return err
+	}
+	if !yes {
+		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		return nil
 	}
 	if err := u.s.Edit(old, a); err != nil {
 		return err
 	}
-	saved(a)
+	u.saved(a)
 	return nil
 }
 func (u ui) remove() error {
-	if err := show(u.s, ""); err != nil {
+	u.section("Delete alias")
+	if err := u.show(""); err != nil {
 		return err
 	}
 	name, err := u.name("Alias to delete (Tab completes): ", true)
@@ -361,28 +429,37 @@ func (u ui) remove() error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("Delete:", store.Definition(a))
+	u.preview("Delete", a)
 	yes, err := u.confirm("Delete alias?")
-	if err != nil || !yes {
+	if err != nil {
 		return err
+	}
+	if !yes {
+		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		return nil
 	}
 	if err := u.s.Delete(name); err != nil {
 		return err
 	}
-	fmt.Println("Deleted:", name)
-	fmt.Println(reload)
+	fmt.Println(u.theme.success("Deleted: " + name))
+	u.refreshNote()
 	return nil
 }
 func (u ui) restore() error {
-	fmt.Println("  Backups are in", u.s.Dir()+"/backups")
+	u.section("Restore backup")
+	fmt.Println(u.theme.note("  Backups are in " + u.s.Dir() + "/backups"))
 	u.line.SetCompleter(engine(u.s).CompletePath)
 	path, err := u.line.Prompt("Backup file (Tab completes): ")
 	if err != nil {
 		return err
 	}
 	yes, err := u.confirm("Replace managed aliases with this backup?")
-	if err != nil || !yes {
+	if err != nil {
 		return err
+	}
+	if !yes {
+		fmt.Println(u.theme.note("Cancelled. No changes saved."))
+		return nil
 	}
 	return restore(u.s, path)
 }
@@ -394,11 +471,10 @@ func interactive(s store.Store) error {
 	defer line.Close()
 	line.SetCtrlCAborts(true)
 	line.SetTabCompletionStyle(liner.TabPrints)
-	fmt.Printf("\n=== AliasForge %s ===\n", Version)
-	fmt.Println("Bash alias manager | Ctrl+C cancels a prompt; Ctrl+D exits.")
-	u := ui{s: s, line: line}
+	u := ui{s: s, line: line, theme: terminalTheme()}
 	for {
-		fmt.Println("\n  1) Create alias       5) Search aliases\n  2) List aliases       6) Backup aliases\n  3) Edit / rename      7) Restore backup\n  4) Delete alias       8) Enable Bash integration\n  9) Status            10) Import alias export\n  0) Exit")
+		u.theme = terminalTheme()
+		u.menu()
 		choice, err := u.plain("Choose: ")
 		if errors.Is(err, io.EOF) || errors.Is(err, liner.ErrPromptAborted) {
 			return nil
@@ -412,30 +488,36 @@ func interactive(s store.Store) error {
 		case "1":
 			err = u.create()
 		case "2":
-			err = show(s, "")
+			fmt.Println()
+			err = u.show("")
 		case "3":
 			err = u.edit()
 		case "4":
 			err = u.remove()
 		case "5":
+			u.section("Search aliases")
 			var filter string
 			filter, err = u.plain("Search: ")
 			if err == nil {
-				err = show(s, filter)
+				err = u.show(filter)
 			}
 		case "6":
+			u.section("Backup aliases")
 			err = backup(s)
 		case "7":
 			err = u.restore()
 		case "8":
+			u.section("Bash integration")
 			var yes bool
 			yes, err = u.confirm("Add the AliasForge startup hook to ~/.bashrc?")
 			if err == nil && yes {
 				err = enable(s)
 			}
 		case "9":
+			u.section("Status")
 			err = status(s)
 		case "10":
+			u.section("Import aliases")
 			fmt.Println("Create an export in your Bash terminal using: alias -p > ~/aliases-export.bash")
 			u.line.SetCompleter(engine(u.s).CompletePath)
 			var path string
@@ -448,17 +530,17 @@ func interactive(s store.Store) error {
 				}
 			}
 		default:
-			fmt.Println("Choose a number from 0 to 10.")
+			fmt.Println(u.theme.warning("Choose a number from 0 to 10."))
 		}
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if errors.Is(err, liner.ErrPromptAborted) {
-			fmt.Println("Cancelled.")
+			fmt.Println(u.theme.note("Cancelled. No pending change saved."))
 			continue
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
+			fmt.Fprintln(os.Stderr, u.theme.failure("Error: "+err.Error()))
 		}
 	}
 }
