@@ -1,0 +1,4 @@
+/aliasforge
+/bin/aliasforge-linux-*
+/dist/
+*.test
