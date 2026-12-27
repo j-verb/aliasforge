@@ -15,8 +15,8 @@ import (
 	"github.com/peterh/liner"
 )
 
-const Version = "0.1.0"
-const reload = "New or edited aliases: open a new Bash terminal, or run:\n  source ~/.config/aliasforge/aliases.bash\nDeleted or renamed aliases disappear in a new terminal; sourcing alone won't remove old definitions."
+const Version = "0.1.1"
+const reload = "Saved changes activate automatically when you return to an integrated Bash shell. If integration is not active, run aliasforge init and open a new Bash terminal."
 
 const usage = `AliasForge — manage your Bash aliases
 
@@ -92,7 +92,7 @@ func enable(s store.Store) error {
 	if backup != "" {
 		fmt.Println("Original .bashrc backup:", backup)
 	}
-	fmt.Println(reload)
+	fmt.Println("Open a new Bash terminal once to activate automatic refresh.")
 	return nil
 }
 func disable(s store.Store) error {

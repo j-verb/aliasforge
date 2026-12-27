@@ -207,3 +207,42 @@ func TestImportLiteralBashExport(t *testing.T) {
 		t.Fatal("unsafe import accepted")
 	}
 }
+
+func TestLegacyHookUpgradePreservesAliases(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	must(t, s.Add(Alias{"forker", "cd ~/Documents"}))
+	original := []byte("# user's Bash startup\nalias existing='echo original'\n" + LegacyHook + "# end of user file\n")
+	must(t, os.WriteFile(s.RC(), original, 0640))
+	before := read(t, s.Path())
+	changed, backup, err := s.Init()
+	must(t, err)
+	if !changed || !bytes.Equal(read(t, backup), original) {
+		t.Fatal("legacy hook was not backed up")
+	}
+	if !bytes.Equal(read(t, s.RC()), bytes.Replace(original, []byte(LegacyHook), []byte(Hook), 1)) {
+		t.Fatal("unexpected Bash configuration change")
+	}
+	if !bytes.Equal(read(t, s.Path()), before) {
+		t.Fatal("managed aliases changed during migration")
+	}
+	if !bytes.Equal(read(t, s.Integration()), integrationScript) {
+		t.Fatal("integration script missing")
+	}
+	changed, backup, err = s.Init()
+	must(t, err)
+	if changed || backup != "" {
+		t.Fatal("repeated init was not idempotent")
+	}
+}
+
+func TestIntegrationFileProtection(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	must(t, os.MkdirAll(s.Dir(), 0700))
+	must(t, os.WriteFile(s.Integration(), []byte("# user file"), 0600))
+	if _, _, err := s.Init(); err == nil {
+		t.Fatal("user integration file overwritten")
+	}
+	if string(read(t, s.Integration())) != "# user file" {
+		t.Fatal("user file changed")
+	}
+}

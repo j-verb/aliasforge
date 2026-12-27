@@ -1,4 +1,4 @@
-# AliasForge v0.1.0
+# AliasForge v0.1.1
 
 A Linux terminal utility for creating and managing Bash aliases. No need to
 manually edit `~/.bashrc` every time you want a shortcut.
@@ -13,6 +13,7 @@ cd aliasforge
 ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
 aliasforge init
+# Open a new Bash terminal once, then:
 aliasforge
 ```
 
@@ -39,7 +40,7 @@ logging out and back in, depending on your distribution's PATH configuration.
 Run `aliasforge` and select a numbered action:
 
 ```text
-=== AliasForge 0.1.0 ===
+=== AliasForge 0.1.1 ===
 Bash alias manager | Ctrl+C cancels a prompt; Ctrl+D exits.
 
   1) Create alias       5) Search aliases
@@ -92,20 +93,33 @@ Pass the **entire command** as one quoted argument to keep Bash from expanding
 variables or running pipes/commands before AliasForge receives it. For complex
 quoting, use the interactive builder instead.
 
-### Activate changes
+### Automatic alias activation (v0.1.1)
 
-New and edited aliases can be loaded in your current Bash shell:
+After the one-time `aliasforge init`, **open a new Bash terminal**. From then on,
+run `aliasforge` normally by name. The Bash integration runs the executable and
+refreshes the current shell's aliases when the editor exits or an alias-changing
+CLI command succeeds. Creates, edits, renames, deletes, imports, and restores
+take effect in that terminal without manually sourcing a file. Existing
+unrelated Bash aliases are preserved.
+
+Upgrading from v0.1.0:
 
 ```bash
-source ~/.config/aliasforge/aliases.bash
+git pull
+./install.sh --force
+aliasforge init
 ```
 
-Or simply open a new Bash terminal. A running program cannot directly modify
-its parent shell. **Deleting, renaming, disabling or restoring aliases may
-leave stale aliases in an existing terminal** because sourcing definitions
-does not unset old ones. Open a new shell rather than sourcing to clear those
-old managed definitions. If a name was also independently defined in your
-original shell configuration, that original definition may reappear.
+Open a new Bash terminal once. The recognized legacy startup hook is replaced
+and backed up; saved aliases are not changed.
+
+If you directly invoke the binary by path or through `command aliasforge`,
+you bypass the shell integration. In that situation open a new terminal or
+manually source the generated definitions (sourcing alone won't unset old
+aliases). Changes made in one Bash terminal do not automatically affect other
+already-open terminals. Avoid creating an alias named `aliasforge`, which
+would shadow the command. If you already have a shell function named
+`aliasforge`, the integration leaves it unchanged.
 
 ### Existing aliases
 
@@ -128,7 +142,8 @@ not removed.
 - `~/.config/aliasforge/aliases.bash`: private, generated Bash definitions.
 - `~/.config/aliasforge/backups/`: timestamped alias snapshots and original
   Bash startup backups.
-- `~/.bashrc`: a single marked hook is appended by the explicit init command.
+- `~/.config/aliasforge/integration.bash`: the managed Bash wrapper that refreshes live aliases.
+- `~/.bashrc`: a single marked hook is appended or upgraded by the explicit init command.
   Existing contents and ordinary permissions are preserved.
 - No root privileges, no network requests at runtime, and no execution of alias
   commands while building aliases.
@@ -190,7 +205,7 @@ and disables integration. It uses a temporary home directory, not your home.
 
 ### Version 0.1 scope
 
-Bash on Linux only. The interactive interface uses an editable numbered menu,
+Bash 4.2+ on Linux only. The interactive interface uses an editable numbered menu,
 rather than a full-screen GUI. Completion is basic and does not execute a
 shell parser: complex expansions, command-specific flags, shell functions,
 and arbitrary shell grammar are not supported by the completion engine.

@@ -3,6 +3,7 @@ package store
 
 import (
 	"bytes"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -19,9 +20,17 @@ import (
 const Header = "# Managed by AliasForge. Use aliasforge to make changes.\n"
 const Begin = "# >>> AliasForge >>>"
 const End = "# <<< AliasForge <<<"
-const Hook = Begin + "\n" +
+const LegacyHook = Begin + "\n" +
 	"if [ -f \"$HOME/.config/aliasforge/aliases.bash\" ]; then\n" +
 	"    \\builtin source \"$HOME/.config/aliasforge/aliases.bash\"\n" +
+	"fi\n" + End + "\n"
+
+//go:embed integration.bash
+var integrationScript []byte
+
+const Hook = Begin + "\n" +
+	"if [ -f \"$HOME/.config/aliasforge/integration.bash\" ]; then\n" +
+	"    \\builtin source \"$HOME/.config/aliasforge/integration.bash\"\n" +
 	"fi\n" + End + "\n"
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
@@ -34,9 +43,10 @@ type Store struct {
 	Home string
 }
 
-func (s Store) Dir() string  { return filepath.Join(s.Home, ".config", "aliasforge") }
-func (s Store) Path() string { return filepath.Join(s.Dir(), "aliases.bash") }
-func (s Store) RC() string   { return filepath.Join(s.Home, ".bashrc") }
+func (s Store) Dir() string         { return filepath.Join(s.Home, ".config", "aliasforge") }
+func (s Store) Path() string        { return filepath.Join(s.Dir(), "aliases.bash") }
+func (s Store) Integration() string { return filepath.Join(s.Dir(), "integration.bash") }
+func (s Store) RC() string          { return filepath.Join(s.Home, ".bashrc") }
 
 func Validate(a Alias) error {
 	if !namePattern.MatchString(a.Name) {
@@ -293,17 +303,37 @@ func (s Store) Restore(path string) (previous string, err error) {
 	return
 }
 
-// hookState rejects partial or manually modified blocks rather than duplicating them.
-func hookState(rc []byte) (bool, error) {
+// hookBlock recognizes both the original and current exact startup blocks.
+// Partial or manually modified markers are rejected rather than duplicated.
+func hookBlock(rc []byte) (string, error) {
 	text := string(rc)
 	b, e := strings.Count(text, Begin), strings.Count(text, End)
 	if b == 0 && e == 0 {
-		return false, nil
+		return "", nil
 	}
-	if b == 1 && e == 1 && strings.Contains(text, Hook) {
-		return true, nil
+	if b == 1 && e == 1 {
+		for _, hook := range []string{Hook, LegacyHook} {
+			if strings.Contains(text, hook) {
+				return hook, nil
+			}
+		}
 	}
-	return false, errors.New("existing AliasForge startup marker is incomplete or modified; inspect ~/.bashrc manually")
+	return "", errors.New("existing AliasForge startup marker is incomplete or modified; inspect ~/.bashrc manually")
+}
+
+func (s Store) ensureIntegration() error {
+	path := s.Integration()
+	data, _, err := readRegular(path)
+	if os.IsNotExist(err) {
+		return atomicWrite(path, integrationScript, 0600)
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(data, integrationScript) {
+		return errors.New("existing integration.bash was modified; refusing to overwrite it")
+	}
+	return nil
 }
 
 func (s Store) Enabled() (bool, error) {
@@ -314,7 +344,8 @@ func (s Store) Enabled() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return hookState(rc)
+	hook, err := hookBlock(rc)
+	return hook != "", err
 }
 
 // Init creates the managed file if necessary and appends one idempotent hook.
@@ -328,7 +359,7 @@ func (s Store) Init() (changed bool, backup string, err error) {
 		} else if err != nil {
 			return err
 		}
-		enabled, err := hookState(rc)
+		hook, err := hookBlock(rc)
 		if err != nil {
 			return err
 		}
@@ -341,7 +372,10 @@ func (s Store) Init() (changed bool, backup string, err error) {
 		} else if _, err := s.load(); err != nil {
 			return err
 		}
-		if enabled {
+		if err := s.ensureIntegration(); err != nil {
+			return err
+		}
+		if hook == Hook {
 			return nil
 		}
 		if !missing {
@@ -350,12 +384,17 @@ func (s Store) Init() (changed bool, backup string, err error) {
 				return err
 			}
 		}
-		data := append([]byte(nil), rc...)
-		if len(data) > 0 && data[len(data)-1] != '\n' {
+		var data []byte
+		if hook == LegacyHook {
+			data = bytes.Replace(rc, []byte(LegacyHook), []byte(Hook), 1)
+		} else {
+			data = append([]byte(nil), rc...)
+			if len(data) > 0 && data[len(data)-1] != '\n' {
+				data = append(data, '\n')
+			}
 			data = append(data, '\n')
+			data = append(data, Hook...)
 		}
-		data = append(data, '\n')
-		data = append(data, Hook...)
 		if err = atomicWrite(s.RC(), data, mode); err != nil {
 			return err
 		}
@@ -375,15 +414,15 @@ func (s Store) Disable() (changed bool, backup string, err error) {
 		if err != nil {
 			return err
 		}
-		enabled, err := hookState(rc)
-		if err != nil || !enabled {
+		hook, err := hookBlock(rc)
+		if err != nil || hook == "" {
 			return err
 		}
 		backup, err = s.snapshot("bashrc", rc)
 		if err != nil {
 			return err
 		}
-		if err = atomicWrite(s.RC(), bytes.Replace(rc, []byte(Hook), nil, 1), mode); err != nil {
+		if err = atomicWrite(s.RC(), bytes.Replace(rc, []byte(hook), nil, 1), mode); err != nil {
 			return err
 		}
 		changed = true
